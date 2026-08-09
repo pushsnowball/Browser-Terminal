@@ -11,7 +11,7 @@ local browser-control layer.
 
 Please include / 请提供：
 
-- Windows and browser version / Windows 与浏览器版本；
+- operating system and browser version / 操作系统与浏览器版本；
 - Omeety commit or release / Omeety 提交或版本；
 - selected shell and CLI agent / 使用的 Shell 与 CLI Agent；
 - exact reproduction steps / 最短复现步骤；
@@ -42,6 +42,15 @@ Set-Location ..
 powershell -ExecutionPolicy Bypass -File installer\install.ps1
 ```
 
+```bash
+# macOS
+git clone https://github.com/littlejoely/omeety-terminal.git
+cd omeety-terminal/host
+npm ci
+cd ..
+./installer/install.sh
+```
+
 Load `extension` as an unpacked extension, then reload it after changing
 extension JavaScript. Restart the side panel and any CLI agent after changing
 the native host or MCP configuration.
@@ -58,6 +67,23 @@ cd host
 npm test
 ```
 
+Create an offline release bundle only through the reviewed allowlist packager:
+
+```bash
+cd host
+npm run package:release
+```
+
+The command installs production dependencies from `package-lock.json` in a
+fresh temporary directory, rejects profiles, logs, local configuration, keys,
+backups, and symlinks, then writes a versioned ZIP, a per-file manifest, and an
+archive SHA-256 under `dist/`. Never create a release by recursively compressing
+the working tree.
+
+创建离线发布包时必须使用上述白名单打包器，不要直接递归压缩工作区。打包器会在
+全新临时目录中按 `package-lock.json` 安装生产依赖，并拒绝浏览器 Profile、日志、
+本地配置、密钥、备份和符号链接。
+
 The smoke runner has a 30-second hard timeout and cleans up its Host/PTY on
 success, failure, interruption, and timeout. Do not register it as a persistent
 `launchctl` or Task Scheduler job.
@@ -65,7 +91,8 @@ success, failure, interruption, and timeout. Do not register it as a persistent
 冒烟测试内置 30 秒硬超时，并在成功、失败、中断和超时时清理 Host/PTY；不要把它
 注册成常驻 `launchctl` 或 Windows 计划任务。
 
-Headed Edge probes use isolated profiles and ports. See
+Real-browser probes use isolated Edge/Chromium profiles and ports; some macOS
+terminal probes are headless. See
 [`_pwtest/README.md`](_pwtest/README.md). The settings reconnect regression is:
 
 ```powershell

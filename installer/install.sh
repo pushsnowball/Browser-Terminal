@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Omeety Terminal macOS 安装器：安装 host 依赖、注册 Chrome Native Messaging、配置 Agent MCP。
+# Omeety Terminal macOS 安装器：准备 host 依赖、注册 Chrome/Edge/Chromium Native Messaging、配置 Agent MCP。
 
 set -eu
 
@@ -27,8 +27,25 @@ if [[ -z "${node_bin}" || -z "${npm_bin}" ]]; then
 fi
 ok "node = ${node_bin} ($(${node_bin} --version))"
 
-step "安装 host 依赖"
-(cd "${host_dir}" && "${npm_bin}" install --no-audit --no-fund)
+step "准备 host 依赖"
+missing_module=""
+for module_path in \
+  "node-pty" \
+  "@modelcontextprotocol/sdk" \
+  "express" \
+  "undici"; do
+  if [[ ! -d "${host_dir}/node_modules/${module_path}" ]]; then
+    missing_module="${module_path}"
+    break
+  fi
+done
+if [[ -n "${missing_module}" ]]; then
+  (cd "${host_dir}" && "${npm_bin}" install --no-audit --no-fund)
+  ok "依赖已安装"
+else
+  ok "离线依赖已存在，跳过 npm install"
+fi
+"${node_bin}" "${host_dir}/scripts/fix-node-pty-permissions.cjs"
 ok "node-pty / MCP SDK / Express / undici 已就绪"
 
 step "生成 Native Messaging 启动脚本"
@@ -77,7 +94,7 @@ step "配置 Claude / Codex / Kimi 的 MCP"
 print ""
 print -P "%F{green}安装完成。%f"
 print "下一步："
-print "  1) 打开 chrome://extensions 并启用开发者模式"
+print "  1) Chrome/Chromium 打开 chrome://extensions；Edge 打开 edge://extensions，并启用开发者模式"
 print "  2) 加载已解压的扩展：${project_root}/extension"
 print "  3) 确认扩展 ID：${extension_id}"
 print "  4) 点击扩展图标打开侧栏，默认使用系统 zsh"

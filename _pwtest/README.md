@@ -1,8 +1,10 @@
 # Headed browser regression probes
 
-These Playwright probes launch a real Microsoft Edge profile and exercise the
-extension through Native Messaging and ConPTY. Install the host first, then run
-the scripts from this directory with Python and Playwright installed.
+These regression probes use isolated Microsoft Edge or Chromium profiles and
+exercise the extension, Native Messaging, Windows ConPTY, and macOS terminal
+paths as appropriate. Most probes require Python + Playwright; the Browser Core
+v2 probe is a Node `.mjs` script. Install the host first, then follow the
+requirements of the individual script.
 
 - `test_cursor_sync_rows.py` simulates Codex synchronized-output frames.
 - `test_cursor_active_codex.py` samples the cursor while a real Codex command is
@@ -13,6 +15,8 @@ the scripts from this directory with Python and Playwright installed.
   atomic PTY restart, the restored settings icon, and custom-shell persistence.
 - `test_tab_render_budget.py` is a headless six-tab regression that verifies
   inactive terminals release WebGL and rapid switching keeps exactly one GPU renderer.
+- `test_tab_width_stability.py` verifies a tab becomes visible only after its renderer
+  and scrollbar metrics settle, so terminal content does not shrink after switching.
 - `test_paste_protocol.py` is a headless macOS/terminal paste regression that verifies
   Cmd+V and right-click deliver long content once as one bracketed-paste event.
 - `test_context_bundle.py` verifies Context Bundle v1, real Shadow DOM and
@@ -25,9 +29,13 @@ the scripts from this directory with Python and Playwright installed.
 - `test_browser_tool_reliability.py` uses a temporary profile and local strict-CSP
   pages to verify CDP `execute_js` and click/wait recovery across navigation. It
   uses a test-only MCP port and does not touch the normal Edge profile.
+- `test_browser_core_v2.mjs` uses a temporary Playwright Chromium profile and
+  local main/cross-origin pages to verify composite-locator recovery, incremental
+  snapshots, recursive OOPIF DOMSnapshot/Accessibility observation, and the
+  420px side-panel permission/status layout. It does not read a personal profile.
 - `capture_launch_assets.py` records the public README GIF and social preview
   through the real extension/Native Messaging/ConPTY/MCP path. Its deterministic
   demo client is `launch_demo_agent.mjs`; no model account or network is needed.
 
-Persistent Edge profiles, screenshots, and logs produced by these probes are
+Persistent browser profiles, screenshots, and logs produced by these probes are
 intentionally ignored because they may contain account or page data.

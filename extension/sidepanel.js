@@ -14,6 +14,7 @@ const shellCustom = $("shellCustom")
 const scrollbackSelect = $("scrollbackSelect")
 const keepAliveSelect = $("keepAliveSelect")
 const themeSelect = $("themeSelect")
+const browserPermissionSelect = $("browserPermissionSelect")
 
 let panelPort = null
 let curSettings = null
@@ -24,10 +25,40 @@ const closingSids = new Set() // 主动关闭的 tab（点 ×）：忽略 host �
 let sessionsResolved = false
 let sessionsFallbackTimer = null
 const sessionMetaTimers = new Map()
+let rendererSwitchTimer = null
+let tabScrollFrame = 0
 
+// 状态行分层（复用现有 status-row，不新增显示区域）：
+//   base 连接态（持久）/ flash 瞬时反馈（TTL 后回 base）/ activity agent 工具活动指示
+const statusLayers = { base: { state: "", text: "连接中…" }, flash: null }
+function renderStatus() {
+  const layer = statusLayers.activity || statusLayers.flash || statusLayers.base
+  statusDot.className = "dot " + (layer.state || "")
+  statusText.textContent = layer.text
+}
 function setStatus(state, text) {
-  statusDot.className = "dot " + (state || "")
-  statusText.textContent = text
+  statusLayers.base = { state, text }
+  if (statusLayers.flash) return // 瞬时消息未到期，不被连接态覆盖
+  renderStatus()
+}
+function flashStatus(text, ttl = 3500) {
+  clearTimeout(flashStatus._t)
+  statusLayers.flash = { state: "ok", text }
+  renderStatus()
+  flashStatus._t = setTimeout(() => { statusLayers.flash = null; renderStatus() }, ttl)
+}
+// agent 工具活动指示：慢工具执行时 dot 脉动(busy) + "正在执行…"，让用户知道 agent 在忙。
+// 独立于 base/flash 层；start 延迟 300ms 才显示——快工具(list_tabs/switch_tab 毫秒级)不闪。
+let activityTimer = null
+let activeCount = 0
+function scheduleActivity(text) {
+  clearTimeout(activityTimer)
+  activityTimer = setTimeout(() => { statusLayers.activity = { state: "busy", text }; renderStatus() }, 300)
+}
+function clearActivity() {
+  clearTimeout(activityTimer)
+  statusLayers.activity = null
+  renderStatus()
 }
 
 function showView(name) {
@@ -106,6 +137,8 @@ function scheduleTabMeta(sid) {
 function createTab(session = {}) {
   const sid = String(session.sid || makeSid())
   if (tabs.has(sid)) return sid
+  clearTimeout(rendererSwitchTimer)
+  rendererSwitchTimer = null
   const hostEl = document.createElement("div")
   // 先把现有 tab 取消激活，新 tab 直接 active——让 initTerminal 里 term.open 时容器已有真实尺寸，
   // 否则在 display:none 的 0 尺寸容器里 open，xterm 的选区/鼠标坐标会失效（表现为复制选不中）。
@@ -120,6 +153,8 @@ function createTab(session = {}) {
   const rec = {
     term: null,
     hostEl,
+    tabEl: null,
+    titleEl: null,
     title: String(session.title || `终端 ${tabs.size + 1}`).slice(0, 80),
     renamed: !!session.renamed,
     punctCompat: !!session.punctCompat,
@@ -173,17 +208,34 @@ function newTab(shell) {
 
 function setActive(sid) {
   if (!tabs.has(sid)) return
-  activeSid = sid
-  for (const [s, t] of tabs) {
-    const active = s === sid
-    t.hostEl.classList.toggle("active", active)
-    t.term?.setActive?.(active)
+  if (sid === activeSid) {
+    tabs.get(sid)?.term?.focus()
+    renderTabs()
+    return
   }
+  activeSid = sid
   const t = tabs.get(sid)
-  requestAnimationFrame(() => {
+
+  // WebGL addon teardown/setup can synchronously block Chromium's main thread.
+  // Keep the click path DOM-only and coalesce rapid switches. The outgoing tab
+  // stays visible while the target restores its renderer and fits off-screen;
+  // only then do we swap visibility. This prevents xterm's short-lived DOM
+  // width (before the scrollbar/WebGL metrics settle) from flashing full-width
+  // and shrinking a few pixels after every tab switch.
+  clearTimeout(rendererSwitchTimer)
+  rendererSwitchTimer = setTimeout(() => {
+    rendererSwitchTimer = null
+    if (activeSid !== sid || !tabs.has(sid)) return
+    for (const [candidateSid, candidate] of tabs) {
+      if (candidateSid !== sid) candidate.term?.setActive?.(false)
+    }
+    t.term?.setActive?.(true)
     t.term?.resize()
+    for (const [candidateSid, candidate] of tabs) {
+      candidate.hostEl.classList.toggle("active", candidateSid === sid)
+    }
     t.term?.focus()
-  })
+  }, 48)
   renderTabs()
 }
 
@@ -200,6 +252,7 @@ function closeTab(sid) {
     /* ignore */
   }
   t.hostEl.remove()
+  t.tabEl?.remove()
   tabs.delete(sid)
   if (tabs.size === 0) {
     newTab() // 至少留一个 tab
@@ -210,10 +263,73 @@ function closeTab(sid) {
   setStatus("ok", "已连接") // 关闭后状态回到正常，不留"已退出"提示
 }
 
+// shell 退出（非主动关闭）后，在死终端上覆盖一层提示 + [重新打开][关闭]，避免用户继续敲键到尸体
+function showExitedOverlay(sid) {
+  const t = tabs.get(sid)
+  if (!t || !t.hostEl || t._exitedOverlay) return
+  const overlay = document.createElement("div")
+  overlay.className = "exited-overlay"
+  const msg = document.createElement("div")
+  msg.className = "exited-msg"
+  msg.textContent = "shell 已退出"
+  const reopen = document.createElement("button")
+  reopen.textContent = "重新打开"
+  reopen.className = "primary"
+  reopen.onclick = () => {
+    overlay.remove()
+    t._exitedOverlay = null
+    send({ type: "restart", sid, shell: t.shell || resolvedShell(), cols: curSettings.cols, rows: curSettings.rows })
+  }
+  const close = document.createElement("button")
+  close.textContent = "关闭 tab"
+  close.onclick = () => closeTab(sid)
+  overlay.append(msg, reopen, close)
+  t.hostEl.appendChild(overlay)
+  t._exitedOverlay = overlay
+}
+
 // tab 右键菜单：重命名 + codex 标点兼容开关（per-tab）
 let ctxMenuEl = null
 function closeTabMenu() {
   if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null }
+}
+// 内联重命名 tab 标题（双击标题或右键菜单触发）：contenteditable，Enter 提交 / Esc 取消 / blur 提交。
+// 替代原来的 window.prompt 原生对话框。
+function startRename(sid) {
+  const t = tabs.get(sid)
+  if (!t || !t.titleEl) return
+  const el = t.titleEl
+  el.contentEditable = "true"
+  el.focus()
+  const sel = window.getSelection?.()
+  if (sel) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+  const finish = (cancel) => {
+    el.contentEditable = "false"
+    el.removeEventListener("blur", onBlur)
+    el.removeEventListener("keydown", onKey)
+    if (cancel) { el.textContent = t.title; return }
+    const name = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 30)
+    if (name && name !== t.title) {
+      t.title = name
+      t.renamed = true
+      renderTabs()
+      persistTabMeta(sid)
+    } else {
+      el.textContent = t.title
+    }
+  }
+  const onBlur = () => finish(false)
+  const onKey = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(false) }
+    else if (e.key === "Escape") { e.preventDefault(); finish(true) }
+  }
+  el.addEventListener("blur", onBlur)
+  el.addEventListener("keydown", onKey)
 }
 function openTabMenu(x, y, sid) {
   closeTabMenu()
@@ -223,16 +339,7 @@ function openTabMenu(x, y, sid) {
   m.className = "tab-ctx"
   const rn = document.createElement("button")
   rn.textContent = "重命名…"
-  rn.onclick = () => {
-    closeTabMenu()
-    const name = window.prompt("重命名终端：", t.title)
-    if (name && name.trim()) {
-      t.title = name.trim().slice(0, 30)
-      t.renamed = true
-      renderTabs()
-      persistTabMeta(sid)
-    }
-  }
+  rn.onclick = () => { closeTabMenu(); startRename(sid) }
   const pc = document.createElement("button")
   pc.className = "ctx-toggle" + (t.punctCompat ? " on" : "")
   pc.textContent = (t.punctCompat ? "✓ " : "") + "codex 标点兼容"
@@ -241,7 +348,7 @@ function openTabMenu(x, y, sid) {
     t.punctCompat = !t.punctCompat
     t.term?.setPunctCompat?.(t.punctCompat)
     persistTabMeta(sid)
-    setStatus("ok", t.punctCompat ? `「${t.title}」已开启 codex 标点兼容` : `「${t.title}」已关闭标点兼容`)
+    flashStatus(t.punctCompat ? `「${t.title}」已开启 codex 标点兼容` : `「${t.title}」已关闭标点兼容`)
     closeTabMenu()
   }
   m.append(rn, pc)
@@ -257,44 +364,80 @@ function openTabMenu(x, y, sid) {
   }, 0)
 }
 
-function renderTabs() {
-  tabsEl.innerHTML = ""
-  let activeEl = null
-  for (const [sid, t] of tabs) {
-    const el = document.createElement("div")
-    el.className = "tab" + (sid === activeSid ? " active" : "")
-    el.title = `${t.title}（点击切换；中键关闭；右键重命名）`
-    const title = document.createElement("span")
-    title.className = "tab-title"
-    title.textContent = t.title
-    const close = document.createElement("span")
-    close.className = "tab-close"
-    close.textContent = "×"
-    close.title = "关闭"
-    close.addEventListener("click", (e) => {
-      e.stopPropagation()
-      closeTab(sid)
-    })
-    // 整个 tab 可点（原来只有标题文字那一小条能点）
-    el.addEventListener("click", () => setActive(sid))
-    // 中键关闭（浏览器/Windows Terminal 通用习惯）
-    el.addEventListener("auxclick", (e) => {
-      if (e.button === 1) {
-        e.preventDefault()
-        closeTab(sid)
-      }
-    })
-    // 右键：菜单（重命名 / codex 标点兼容开关）
-    el.addEventListener("contextmenu", (e) => {
+function ensureTabElement(sid, t) {
+  if (t.tabEl) return t.tabEl
+  const el = document.createElement("div")
+  el.className = "tab"
+  el.dataset.sid = sid
+  el.setAttribute("role", "tab")
+  el.tabIndex = 0
+  el.setAttribute("aria-selected", "false")
+  const title = document.createElement("span")
+  title.className = "tab-title"
+  title.title = "双击重命名"
+  title.addEventListener("dblclick", () => startRename(sid))
+  const close = document.createElement("span")
+  close.className = "tab-close"
+  close.textContent = "×"
+  close.setAttribute("role", "button")
+  close.tabIndex = 0
+  close.setAttribute("aria-label", "关闭终端")
+  close.title = "关闭"
+  close.addEventListener("click", (e) => {
+    e.stopPropagation()
+    closeTab(sid)
+  })
+  close.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); closeTab(sid) }
+  })
+  el.addEventListener("click", () => setActive(sid))
+  el.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target === el) { e.preventDefault(); setActive(sid) }
+  })
+  el.addEventListener("auxclick", (e) => {
+    if (e.button === 1) {
       e.preventDefault()
-      openTabMenu(e.clientX, e.clientY, sid)
-    })
-    el.append(title, close)
-    tabsEl.appendChild(el)
+      closeTab(sid)
+    }
+  })
+  el.addEventListener("contextmenu", (e) => {
+    e.preventDefault()
+    openTabMenu(e.clientX, e.clientY, sid)
+  })
+  el.append(title, close)
+  t.tabEl = el
+  t.titleEl = title
+  return el
+}
+
+function renderTabs() {
+  let activeEl = null
+  const liveElements = new Set()
+  for (const [sid, t] of tabs) {
+    const el = ensureTabElement(sid, t)
+    liveElements.add(el)
+    const isActive = sid === activeSid
+    el.classList.toggle("active", isActive)
+    el.setAttribute("aria-selected", isActive ? "true" : "false")
+    el.title = `${t.title}（点击切换；中键关闭；右键重命名；双击标题重命名）`
+    t.titleEl.textContent = t.title
+    if (el.parentElement !== tabsEl) tabsEl.appendChild(el)
     if (sid === activeSid) activeEl = el
   }
-  // 新选中/添加的 tab 自动滚动到可见（tab 栏 overflow-x 时新 tab 可能在右端被挡住）
-  if (activeEl) activeEl.scrollIntoView({ block: "nearest", inline: "nearest" })
+  for (const child of [...tabsEl.children]) {
+    if (!liveElements.has(child)) child.remove()
+  }
+
+  // Preserve node identity so an OSC title update cannot replace a tab between
+  // pointerdown and click. Scroll only after layout/paint work has left the
+  // click handler, avoiding a forced synchronous layout on every switch.
+  if (tabScrollFrame) cancelAnimationFrame(tabScrollFrame)
+  tabScrollFrame = requestAnimationFrame(() => {
+    tabScrollFrame = 0
+    if (activeEl?.isConnected && activeEl.classList.contains("active")) {
+      activeEl.scrollIntoView({ block: "nearest", inline: "nearest" })
+    }
+  })
 }
 
 function restoreSessions(sessions) {
@@ -326,6 +469,9 @@ function connectPanel() {
       const detail = String(msg.detail || "")
       const approved = window.confirm(`${msg.message || "请确认操作"}${detail ? `\n\n${detail}` : ""}`)
       send({ type: "confirmation_response", id: msg.id, approved })
+    } else if (msg?.type === "session_reset") {
+      // Host 只在真正创建新 shell 时发送；普通面板重连现有 PTY 不会清屏。
+      tabs.get(msg.sid || "default")?.term?.reset?.()
     } else if (msg?.type === "output") {
       // 按 sid 路由到对应 tab 的终端（host 给每条 output 都打了 sid）
       tabs.get(msg.sid || "default")?.term?.write(msg.data)
@@ -359,6 +505,7 @@ function connectPanel() {
           closingSids.delete(sid) // 主动关闭的 tab：不弹提示
         } else {
           setStatus("err", `tab ${sid} 的 shell 已退出`)
+          showExitedOverlay(sid) // 覆盖死终端，避免继续敲键到尸体
         }
       } else if (msg.state === "mcp_error") {
         setStatus("err", msg.msg || "MCP 错误")
@@ -372,13 +519,21 @@ function connectPanel() {
       const picks = Array.isArray(msg.picks) ? msg.picks : msg.pick ? [msg.pick] : []
       if (picks.length) {
         injectPickedContext(picks)
-        setStatus("ok", `已选取 ${picks.length} 个元素，并写入当前终端输入框`)
+        flashStatus(`已选取 ${picks.length} 个元素，并写入当前终端输入框`)
       } else {
-        setStatus("ok", msg.cancelled ? "选取已取消" : "没有选取元素")
+        flashStatus(msg.cancelled ? "选取已取消" : "没有选取元素")
       }
       const pb = $("pickBtn")
       pb.textContent = "选取"
       pb.classList.remove("danger") // 选取结束（选中/Esc取消/点取消）都恢复非红态
+    } else if (msg?.type === "tool_activity") {
+      if (msg.phase === "start") {
+        activeCount++
+        if (activeCount === 1) scheduleActivity(`正在执行 ${String(msg.name || "").replace(/^omeety_/, "")}…`)
+      } else {
+        activeCount = Math.max(0, activeCount - 1)
+        if (activeCount === 0) clearActivity()
+      }
     } else if (msg?.type === "tools_list") {
       renderToolsList(msg.tools || [])
     } else if (msg?.type === "active_tab_changed") {
@@ -388,7 +543,7 @@ function connectPanel() {
         pick.classList.remove("danger")
         pick.textContent = "选取"
         const t = msg.title ? `「${String(msg.title).slice(0, 20)}」` : "新标签页"
-        setStatus("ok", `已切换到${t}；选取按页面独立，本页需要时点「选取」`)
+        flashStatus(`已切换到${t}；选取按页面独立，本页需要时点「选取」`)
       }
     }
   })
@@ -434,6 +589,7 @@ function applyTheme(theme) {
   shellSelect.value = knownShells.has(curSettings.shell) ? curSettings.shell : "custom"
   scrollbackSelect.value = [3000, 5000, 10000, 20000].includes(Number(curSettings.scrollback)) ? String(curSettings.scrollback) : "5000"
   keepAliveSelect.value = ["always", "30m", "close"].includes(curSettings.keepAliveMode) ? curSettings.keepAliveMode : "always"
+  browserPermissionSelect.value = ["read", "act", "submit"].includes(curSettings.browserPermissionMode) ? curSettings.browserPermissionMode : "submit"
   document.querySelectorAll("#shellSelect option[data-platform]").forEach((option) => {
     option.hidden = isMac ? option.dataset.platform === "windows" : option.dataset.platform === "unix"
   })
@@ -448,7 +604,7 @@ function applyTheme(theme) {
   let resizeTimer = null
   new ResizeObserver(() => {
     clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(() => tabs.get(activeSid)?.term?.resize(), 100)
+    resizeTimer = setTimeout(() => tabs.get(activeSid)?.term?.resize(), 160)
   }).observe(terminalHost)
 
   connectPanel()
@@ -476,12 +632,11 @@ $("pickBtn").addEventListener("click", () => {
   const entering = !btn.classList.contains("danger") // danger = 选取中
   btn.textContent = entering ? "完成选取" : "选取"
   btn.classList.toggle("danger", entering)
-  if (entering) setStatus("ok", "连续选取：到网页点多个元素；Enter/本按钮完成，Esc 取消")
-  else setStatus("ok", "正在完成选取…")
+  if (entering) flashStatus("连续选取：到网页点多个元素；Enter/本按钮完成，Esc 取消")
+  else flashStatus("正在完成选取…")
 })
 
 $("tabNew").addEventListener("click", () => newTab())
-
 // 终端 tab 快捷键（Ctrl+Alt 系：Ctrl+T/W/Tab 被浏览器占用到不了页面；Alt+字母和 readline 的
 // Alt+b/Alt+f、Alt+数字参数冲突，所以选 Ctrl+Alt）。
 //   Ctrl+Alt+T 新终端 · Ctrl+Alt+W 关闭当前 · Ctrl+Alt+←/→ 左右切换
@@ -519,16 +674,17 @@ $("saveBtn").addEventListener("click", async () => {
   const shell = resolvedShell() || "auto"
   const scrollback = Number(scrollbackSelect.value) || 5000
   const keepAliveMode = keepAliveSelect.value
+  const browserPermissionMode = browserPermissionSelect.value
   const previousShell = curSettings.shell
   const button = $("saveBtn")
   button.disabled = true
   try {
-    curSettings = await saveSettings({ shell, scrollback, keepAliveMode })
+    curSettings = await saveSettings({ shell, scrollback, keepAliveMode, browserPermissionMode })
     for (const [, tab] of tabs) tab.term?.setScrollback?.(scrollback)
     send({ type: "settings_changed" })
     setSettingsOpen(false)
     if (previousShell !== shell) restartTerminals(shell)
-    else setStatus("ok", "设置已保存")
+    else flashStatus("设置已保存")
   } catch (error) {
     setStatus("err", `保存失败：${error?.message || error}`)
   } finally {
@@ -538,6 +694,7 @@ $("saveBtn").addEventListener("click", async () => {
 
 // 工具按类别分组渲染（结构化，便于查看）。name 不在下列表里的归"其他"。
 const TOOL_CATEGORIES = [
+  { title: "Browser Core v2", names: ["omeety_browser_observe", "omeety_browser_query", "omeety_browser_act", "omeety_browser_transaction", "omeety_browser_wait", "omeety_browser_tabs", "omeety_browser_status"] },
   { title: "页面理解 / Context Bundle", names: ["omeety_get_context_bundle", "omeety_get_page_snapshot", "omeety_get_selected_context", "omeety_capture_visible_tab", "omeety_get_user_picks", "omeety_fetch_with_cookie", "omeety_get_console_logs"] },
   { title: "动作事务 / 元素操作", names: ["omeety_act_and_verify", "omeety_click", "omeety_click_text", "omeety_click_at", "omeety_fill", "omeety_type_text", "omeety_press_key", "omeety_select", "omeety_hover", "omeety_scroll"] },
   { title: "等待", names: ["omeety_wait_for"] },
@@ -568,7 +725,7 @@ function renderToolsList(tools) {
   el.textContent = ""
   const byName = new Map(tools.map((t) => [t.name, t]))
   const sum = document.querySelector("#toolsDetails > summary")
-  if (sum) sum.textContent = `已注册的浏览器工具（${tools.length} 个）`
+  if (sum) sum.textContent = `已注册工具（${tools.length} 个）`
   const used = new Set()
   for (const cat of TOOL_CATEGORIES) {
     const items = cat.names.map((n) => byName.get(n)).filter(Boolean)

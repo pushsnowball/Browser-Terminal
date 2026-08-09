@@ -28,28 +28,18 @@ export const LIGHT_THEME = {
   brightWhite: "#ffffff",
 }
 export const DARK_THEME = {
-  background: "#000000",
-  foreground: "#ffffff",
-  cursor: "#ffffff",
-  cursorAccent: "#000000",
-  selectionBackground: "rgba(255,255,255,0.3)",
-  selectionForeground: "#000000",
-  black: "#000000",
-  red: "#cc0000",
-  green: "#4e9a06",
-  yellow: "#c4a000",
-  blue: "#3465a4",
-  magenta: "#75507b",
-  cyan: "#06989a",
-  white: "#d3d7cf",
-  brightBlack: "#555753",
-  brightRed: "#ef2929",
-  brightGreen: "#8ae234",
-  brightYellow: "#fce94f",
-  brightBlue: "#729fcf",
-  brightMagenta: "#ad7fa8",
-  brightCyan: "#34e2e2",
-  brightWhite: "#eeeeec",
+  // 与 chrome 统一（teal 暗色），替代 xterm 默认 VGA 调色板——默认蓝(#0000ee)在纯黑上几乎不可读。
+  // 与侧栏 dark 主题 CSS 变量（--fg/--term-bg/--success 等）配套。
+  background: "#0c0c0c",
+  foreground: "#e5e7eb",
+  cursor: "#e5e7eb",
+  cursorAccent: "#0c0c0c",
+  selectionBackground: "rgba(255,255,255,0.20)",
+  black: "#1e1e1e", red: "#ef4444", green: "#22c55e", yellow: "#eab308",
+  blue: "#3b82f6", magenta: "#a855f7", cyan: "#06b6d4", white: "#d1d5db",
+  brightBlack: "#6b7280", brightRed: "#f87171", brightGreen: "#4ade80",
+  brightYellow: "#facc15", brightBlue: "#60a5fa", brightMagenta: "#c084fc",
+  brightCyan: "#22d3ee", brightWhite: "#f9fafb",
 }
 
 export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollback: initialScrollback, onFontSizeChange, onTitleChange, theme: initialTheme }) {
@@ -57,14 +47,15 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
   const normalizeScrollback = (value) => Math.max(1000, Math.min(50000, Math.round(Number(value) || 5000)))
   const term = new window.Terminal({
     cursorBlink: false, // 关闭光标闪烁——codex/TUI 会发 ?12h 启用闪烁，下面 writeBatch 里每次都追加 ?12l 强制覆盖
-    fontFamily: "Cascadia Mono, Consolas, 'Microsoft YaHei', monospace",
+    fontFamily: "Cascadia Mono, Cascadia Code, 'JetBrains Mono', 'Fira Code', Consolas, Menlo, 'SF Mono', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans Mono CJK SC', monospace",
     fontSize,
+    lineHeight: 1.1, // CJK 行高略放宽，避免 TUI 网格错位
     scrollback: normalizeScrollback(initialScrollback),
     smoothScrollDuration: 0,
     scrollSensitivity: 3, // 滚轮滚动幅度（默认 1 偏慢；3 更跟手、少滚轮圈数）
     fastScrollSensitivity: 8, // 按住 Alt + 滚轮时大幅翻页
     fastScrollModifier: "alt",
-    theme: initialTheme || LIGHT_THEME,
+    theme: initialTheme || LIGHT_THEME, // 亮/暗由设置决定；暗色用 DARK_THEME（teal 与 chrome 统一）
   })
   const fit = new window.FitAddon()
   term.loadAddon(fit)
@@ -88,22 +79,30 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
   //   B. 重绘类：含绝对寻址/大跳的 CSI → 事务期间把"呈现层"钉在已提交坐标，
   //      直到输出静默才把当时位置提交为新的稳定坐标——一次布局完成后光标最多移动一次。
   // 静默窗口分两档：用户刚输入过（500ms 内）用 32ms（>1 帧、打字跟手无感，覆盖
-  // Codex 里"按键→TUI 重绘输入行"的链路）；纯后台输出用 150ms（相邻重绘块间隔通常 <100ms，
-  // 跨块中间坐标到不了提交线）。
+  // Codex 里"按键→TUI 重绘输入行"的链路）；纯后台输出自适应：如果列没有离开已提交的
+  // 输入列，只是输出增长令输入行纵向下移，沿用 150ms；如果列也改变（典型是运行时间、
+  // token 或状态栏/光影动画的临时落点），使用 500ms。窄侧栏会让这些行换行，新版 Codex
+  // 的同一轮重绘分块实测可相隔约 180ms；旧 150ms 阈值会把横向中间坐标误提交并画出来。
+  // 500ms 只作用于无用户输入的疑似跨区跳转，用户键入仍走 32ms 快速通道。
   // 钉住只发生在呈现层（同步 swap，见下），真实 buffer 从不被改写。
   const CURSOR_SETTLE_INTERACTIVE_MS = 32  // 交互模式（用户刚输入）。codex 一次按键的回显会拆成多段 output（多段 CUP 重绘输入行/状态栏），
   // cgArmSettle 每段都会 clearTimeout+重设定时器——只要 settle 时长 > 单次按键所有 chunk 的到达跨度，
   // 多段就被串进同一个 pin 窗口、只在输出真正静默后提交一次"最终坐标"，cursor 最多旧位→新位移动一次。
   // ❌ 曾误改成 0：每段各自的 setTimeout(0) 在下一段到达前就 fire 并 commit 该段的中间坐标，
   // cursor 在每个中间坐标上都渲染一帧 = 输入/回退时"频闪几下"。32ms 覆盖典型按键（codex chunk 间隔 <10ms）。
-  const CURSOR_SETTLE_IDLE_MS = 150       // 后台输出：150ms，codex 多块重绘的中间坐标到不了提交线
-  const cgSettleDelay = () => (performance.now() < interactiveUntil ? CURSOR_SETTLE_INTERACTIVE_MS : CURSOR_SETTLE_IDLE_MS)
+  const CURSOR_SETTLE_IDLE_SAME_COLUMN_MS = 150 // 输入列不变：允许输入框随新增内容纵向移动
+  const CURSOR_SETTLE_IDLE_RELOCATE_MS = 500    // 输入列改变：覆盖跨块重绘与运行态光影动画
   let cgCommittedX = term.buffer.active.cursorX
   let cgCommittedY = term.buffer.active.cursorY
   let cgSettleTimer = 0 // 非 0 = 有重绘事务未决（钉住中）
   let cgWritesInFlight = 0
   let cgUnsafeChunk = false // 当前 write 块是否含重绘类光标移动
   const cgBuffer = () => term?._core?._bufferService?.buffer
+  const cgSettleDelay = () => {
+    if (performance.now() < interactiveUntil) return CURSOR_SETTLE_INTERACTIVE_MS
+    const b = cgBuffer()
+    return b && b.x === cgCommittedX ? CURSOR_SETTLE_IDLE_SAME_COLUMN_MS : CURSOR_SETTLE_IDLE_RELOCATE_MS
+  }
   const isSynchronizedOutput = () => Boolean(term?._core?.coreService?.decPrivateModes?.synchronizedOutput)
   // 钉住条件：有未决重绘（settle 计时中）/ 有写入在解析 / 处于 synchronized output 事务
   const cgPinned = () => cgSettleTimer !== 0 || cgWritesInFlight > 0 || isSynchronizedOutput()
@@ -144,6 +143,12 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
       // drops the old cursor and commits the final one in the same frame.
       if (previousX !== committedX || previousY !== committedY) refreshCursorRows(previousY, committedY)
     })
+  }
+  function cgCommitNow() {
+    if (cgSettleTimer) clearTimeout(cgSettleTimer)
+    cgSettleTimer = 0
+    hostEl.dataset.omeetyCursorPinned = "false"
+    cgCommit()
   }
   function cgArmSettle(ms) {
     if (cgSettleTimer) clearTimeout(cgSettleTimer)
@@ -308,22 +313,44 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
   // buffer，但释放 GPU renderer；切回时再恢复 WebGL。这样多 tab 不会按 tab 数累积纹理/
   // canvas 显存，也不影响后台 CLI Agent 持续运行。
   let webglAddon = null
+  let webglContextLoss = null
+  let webglUnavailable = false
   let renderActive = true
   hostEl.dataset.omeetyRenderer = "dom"
   function enableWebgl() {
-    if (webglAddon || !renderActive || !window.WebglAddon) return
+    if (webglAddon || !renderActive) return
+    if (webglUnavailable || !window.WebglAddon) {
+      hostEl.dataset.omeetyRenderer = "dom-fallback"
+      return
+    }
+    let addon = null
     try {
-      webglAddon = new window.WebglAddon()
-      term.loadAddon(webglAddon)
+      addon = new window.WebglAddon()
+      term.loadAddon(addon)
+      webglAddon = addon
+      if (typeof addon.onContextLoss === "function") {
+        webglContextLoss = addon.onContextLoss(() => {
+          if (webglAddon !== addon) return
+          webglUnavailable = true
+          try { webglContextLoss?.dispose?.() } catch { /* ignore */ }
+          webglContextLoss = null
+          try { addon.dispose() } catch { /* ignore */ }
+          webglAddon = null
+          hostEl.dataset.omeetyRenderer = "dom-fallback"
+        })
+      }
       hostEl.dataset.omeetyRenderer = "webgl"
       cgWrapRenderRows()
     } catch (e) {
+      try { addon?.dispose?.() } catch { /* ignore */ }
       webglAddon = null
       hostEl.dataset.omeetyRenderer = "dom-fallback"
       console.warn("[omeety] WebGL 渲染器加载失败，退回 DOM：", e)
     }
   }
   function disableWebgl() {
+    try { webglContextLoss?.dispose?.() } catch { /* ignore */ }
+    webglContextLoss = null
     if (webglAddon) {
       try { webglAddon.dispose() } catch { /* ignore */ }
       webglAddon = null
@@ -421,8 +448,22 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
   // 所有入口统一交给 xterm 的 paste()：它会按终端当前的 2004 模式生成一个完整的
   // bracketed-paste 事件，并统一换行。Codex 只有收到 Paste 事件，才会把超过阈值的长文本
   // 折叠成 [Pasted Content … chars]；直接向 PTY 写普通文本虽然内容相同，却会被当成逐字输入。
+  // 大段粘贴防 paste-jacking：>2000 字或 >5 行时，先闪红色警告，要求 3s 内再按一次 Ctrl+V 才真粘。
+  // bracketed-paste 取决于运行程序是否启用，raw shell 里多行含 \n 会立即执行（curl|sh 风险）。
+  let pendingPasteConfirm = null
   const sendPaste = (t) => {
     if (!t) return
+    const lineCount = t.split("\n").length
+    if (t.length > 2000 || lineCount > 5) {
+      if (pendingPasteConfirm && pendingPasteConfirm.text === t && Date.now() < pendingPasteConfirm.expires) {
+        pendingPasteConfirm = null
+        term.paste(t)
+        return
+      }
+      pendingPasteConfirm = { text: t, expires: Date.now() + 3000 }
+      flashPasteWarn(lineCount, t.length)
+      return
+    }
     term.paste(t)
   }
   const clipWrite = (t) => {
@@ -453,6 +494,21 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
     copiedBadge.classList.add("show")
     clearTimeout(flashCopied._t)
     flashCopied._t = setTimeout(() => copiedBadge.classList.remove("show"), 1000)
+  }
+  // 大段粘贴警告：红色 badge（复用 copied 样式换红底），提示"再按一次 Ctrl+V 确认"
+  let pasteWarnBadge = null
+  function flashPasteWarn(lines, chars) {
+    if (!pasteWarnBadge) {
+      pasteWarnBadge = document.createElement("div")
+      pasteWarnBadge.className = "omeety-copied-badge"
+      pasteWarnBadge.style.background = "#ef4444"
+      pasteWarnBadge.style.maxWidth = "82%"
+      hostEl.appendChild(pasteWarnBadge)
+    }
+    pasteWarnBadge.textContent = `大段粘贴 ${lines} 行 / ${chars} 字，可能被立即执行——再按一次 Ctrl+V 确认`
+    pasteWarnBadge.classList.add("show")
+    clearTimeout(flashPasteWarn._t)
+    flashPasteWarn._t = setTimeout(() => pasteWarnBadge.classList.remove("show"), 3000)
   }
 
   // ---- 终端内搜索条（Ctrl+F）----
@@ -530,29 +586,9 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
   //     否则 _handleAnyTextareaChanges 与 _inputEvent 会双发同一个字符。
   //   · 光标稳定器的 textarea 重定位经验证不影响 IME 交付。
   //   => 最稳的就是 return false（=最初的守卫）。之前 return true / 手动调 _handleAnyTextareaChanges 都会双发。
-  // 若你的 IME 仍打不出中文标点，多半是它对这些键不发 229——按一次 Shift+"，把控制台 [omeety-ime] 那行发我。
-  const IME_PUNCT_CODES = new Set(["Quote", "BracketLeft", "BracketRight", "Backslash", "Semicolon"])
-  // 诊断：标点键 keydown 后开 500ms 窗口，捕获后续 composition/input 事件，拼成一行打印
-  const _diagTa = term.element?.querySelector(".xterm-helper-textarea")
-  let _diagArmed = false
-  const _diagSeq = []
-  if (_diagTa) {
-    _diagTa.addEventListener("compositionstart", () => { if (_diagArmed) _diagSeq.push("compositionstart") })
-    _diagTa.addEventListener("compositionupdate", (ev) => { if (_diagArmed) _diagSeq.push("compositionupdate:" + JSON.stringify(ev.data)) })
-    _diagTa.addEventListener("compositionend", (ev) => { if (_diagArmed) _diagSeq.push("compositionend:" + JSON.stringify(ev.data)) })
-    _diagTa.addEventListener("input", (ev) => { if (_diagArmed) _diagSeq.push("input:data=" + JSON.stringify(ev.data) + " type=" + ev.inputType + " composed=" + ev.composed) })
-  }
-
+  // 若你的 IME 仍打不出中文标点，多半是它对这些键不发 229（已知无法在 xterm 层面统一兼容）。
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== "keydown") return true
-
-    // 诊断：标点键签名 + 后续事件序列
-    if (!e.ctrlKey && !e.altKey && !e.metaKey && IME_PUNCT_CODES.has(e.code)) {
-      _diagSeq.length = 0
-      _diagArmed = true
-      _diagSeq.push("keydown:code=" + e.code + " keyCode=" + e.keyCode + " isComposing=" + e.isComposing + " key=" + JSON.stringify(e.key))
-      setTimeout(() => { _diagArmed = false; console.log("[omeety-ime]", _diagSeq.join(" | ")) }, 500)
-    }
 
     if (e.isComposing || e.keyCode === 229) return false
 
@@ -649,6 +685,20 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
       return false
     }
 
+    // Ctrl+Shift+K / Cmd+K：清屏（term.clear 保留 scrollback，只清视口；对 TUI 也有效。
+    // Ctrl+L 不拦截——默认发 ^L 交 shell 处理，保留 bash/readline 的清屏+重绘肌肉记忆）
+    if (((e.ctrlKey && e.shiftKey) || e.metaKey) && !e.altKey && e.code === "KeyK") {
+      e.preventDefault()
+      term.clear()
+      return false
+    }
+    // Ctrl+Shift+A：全选整屏输出，方便复制
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === "KeyA") {
+      e.preventDefault()
+      term.selectAll()
+      return false
+    }
+
     // 缩放快捷键：Ctrl+= 放大 / Ctrl+- 缩小 / Ctrl+0 复位(12)
     if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.code === "Equal" || e.code === "NumpadAdd" || e.code === "Minus" || e.code === "NumpadSubtract" || e.code === "Digit0" || e.code === "Numpad0")) {
       e.preventDefault()
@@ -737,8 +787,14 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
       // committed=final，下一帧渲染直接画最终位——不再 pin 在旧坐标干等 settle → 输入/回退跟手、无滞后。
       // （合并写入是前提：单次 write 的 parse 同步进行、cursor 一次性落到最终位，无中间坐标可提交。）
       // 后台输出（codex 思考中的多块重绘）仍走 settle 批量提交，避免后台重绘中间坐标跳动。
-      if (performance.now() < interactiveUntil || !cgUnsafeChunk) {
-        cgCommit()
+      // 一旦前一块已经开启 settle，后续纯文本只有回到已提交的输入列时才能结束事务；
+      // 停在其他列说明它仍可能是运行时间/token/状态动画的文字块，必须继续钉住。
+      const interactive = performance.now() < interactiveUntil
+      const b = cgBuffer()
+      const safeTextAtInputColumn = !cgUnsafeChunk && b && b.x === cgCommittedX && !isSynchronizedOutput()
+      const ordinaryText = !cgUnsafeChunk && cgSettleTimer === 0 && !isSynchronizedOutput()
+      if (interactive || safeTextAtInputColumn || ordinaryText) {
+        cgCommitNow()
       } else {
         cgArmSettle(cgSettleDelay())
       }
@@ -782,9 +838,21 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
     resize: applyFit,
     focus() { if (!_disposed) term.focus() },
     clear() { if (!_disposed) term.clear() },
+    reset() {
+      if (_disposed) return
+      if (_rafId) cancelAnimationFrame(_rafId)
+      _rafId = 0
+      if (_coalesceT) clearTimeout(_coalesceT)
+      _coalesceT = 0
+      _scheduled = false
+      _pending = ""
+      try { term.reset() } catch { term.clear() }
+    },
     setActive(active) {
       if (_disposed) return
-      renderActive = !!active
+      const next = !!active
+      if (renderActive === next) return
+      renderActive = next
       if (renderActive) {
         enableWebgl()
         requestAnimationFrame(() => {

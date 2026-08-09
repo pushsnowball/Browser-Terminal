@@ -8,6 +8,58 @@ Omeety Terminal 的重要公开变更记录在此处。
 
 ### Fixed / 修复
 
+- Switch terminal tabs only after the target renderer and scrollbar metrics have
+  settled off-screen, preventing the terminal content from briefly filling the panel
+  and then shrinking a few pixels.
+- 切换终端 Tab 时，先在后台完成目标终端的渲染器恢复与滚动条尺寸计算，再一次性显示，
+  避免终端内容先铺满侧栏、随后横向收缩几个像素。
+- Reject stale UID actions before dispatch when the remembered tab, document
+  epoch, origin, or document ID no longer matches the current page.
+- Verify normalized `contenteditable` text, expose icon-only SVG semantics, and
+  support target-level selected/class/text postconditions for SPA workflows.
+- 在派发动作前校验旧 UID 的标签页、文档代次、origin 与 document ID，阻止跨页面误点击。
+- 修复 `contenteditable` 验证假失败，补充纯图标控件语义与 SPA 目标级状态校验。
+- Keep the visible terminal cursor on the real input column while narrow Agent TUI
+  layouts (including Codex and Claude Code) redraw elapsed time, token usage, the composer, and status animations;
+  vertical composer movement stays responsive and typed input retains its fast path.
+- 修复窄侧栏中 Agent 重绘运行时间、Token、输入框和状态动画时，终端光标在多行之间
+  来回跳动的问题；输入框纵向移动仍保持顺滑，用户键入继续走低延迟通道。
+
+## [0.2.0] - 2026-07-30
+
+Browser Core v2, durable browser actions, and cross-frame reliability / Browser Core v2、可靠浏览器操作与跨 Frame 能力。
+
+### Added / 新增
+
+- Add Browser Core v2 in the existing Native Host: a tab/Target/Frame registry,
+  policy engine, high-level tool mapping, runtime metrics, and redacted rotating audit.
+- Add seven compatible `omeety_browser_*` high-level tools for observe, query,
+  action, transaction, wait, tab management, and status; all 31 existing browser
+  tools remain available.
+- Add an extension Browser Adapter that recursively auto-attaches CDP targets and
+  merges DOMSnapshot, Accessibility, and frame topology across out-of-process iframes.
+- Recover stale element UIDs with composite role/label/text/attribute/parent/geometry
+  locators, bounded retry, ambiguity rejection, and recovery metrics.
+- Add side-panel read/act/submit permission modes, plus
+  Browser Core health and target status through MCP.
+- Add deterministic Host tests and a real Chromium/OOPIF regression. The controlled
+  rerender fixture improves stale-reference hits from 0/100 to 100/100; see
+  `docs/browser-core-v2.md` for the complete before/after report.
+- Add durable action completion levels (`dispatched`, `applied`, `committed`),
+  optional post-reload verification, modifier-key chords, and inactive-tab CDP capture.
+
+### Fixed / 修复
+
+- Promote matched text leaves to likely clickable parent cards and use compact
+  query/snapshot payloads, improving SPA contact/menu accuracy while reducing transfer work.
+- Gate navigation and reload postconditions on a new document epoch so text left in
+  the old document cannot produce a false success.
+- Make the macOS offline installer reuse bundled dependencies and clear the
+  browser quarantine attribute from bundled `node-pty` binaries before launch.
+- Preserve terminal sessions when browser background scheduling or system sleep
+  delays extension heartbeats; Native Messaging EOF/error now owns disconnect
+  detection, while ping/pong reports health without terminating live PTYs.
+
 - Let browser tools pin an explicit `tabId`, so a user's mid-task tab switch no
   longer redirects a pending action or wait to the wrong page.
 - Extend `omeety_act_and_verify` with 1-20 step transactions. Click, trusted
@@ -152,3 +204,4 @@ First public beta / 首个公开测试版。
 [0.1.1]: https://github.com/littlejoely/omeety-terminal/releases/tag/v0.1.1
 [0.1.0]: https://github.com/littlejoely/omeety-terminal/releases/tag/v0.1.0
 [0.1.2]: https://github.com/littlejoely/omeety-terminal/releases/tag/v0.1.2
+[0.2.0]: https://github.com/littlejoely/omeety-terminal/releases/tag/v0.2.0
