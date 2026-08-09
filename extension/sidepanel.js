@@ -1,5 +1,5 @@
 import { loadSettings, saveSettings } from "./storage.js"
-import { initTerminal } from "./terminal.js"
+import { initTerminal, LIGHT_THEME, DARK_THEME } from "./terminal.js"
 
 const $ = (id) => document.getElementById(id)
 const statusDot = $("statusDot")
@@ -13,6 +13,7 @@ const shellSelect = $("shellSelect")
 const shellCustom = $("shellCustom")
 const scrollbackSelect = $("scrollbackSelect")
 const keepAliveSelect = $("keepAliveSelect")
+const themeSelect = $("themeSelect")
 
 let panelPort = null
 let curSettings = null
@@ -130,6 +131,7 @@ function createTab(session = {}) {
     send: wrapSend,
     fontSize: curSettings.fontSize,
     scrollback: curSettings.scrollback,
+    theme: curSettings.theme === "dark" ? DARK_THEME : LIGHT_THEME,
     onFontSizeChange: persistFontSize,
     // shell 经 OSC 0/2 上报的窗口标题（cmd title / PS $Host.UI.RawUI.WindowTitle / bash PROMPT_COMMAND）
     // → 像 Windows Terminal 一样自动更新 tab 标题；用户手动重命名过的 tab 不覆盖。
@@ -417,9 +419,16 @@ function applyAckGate() {
   ackGate.hidden = !!curSettings.acknowledged
 }
 
+// ---------- 主题 ----------
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light"
+}
+
 // ---------- 启动 ----------
 ;(async () => {
   curSettings = await loadSettings()
+  applyTheme(curSettings.theme)
+  themeSelect.value = curSettings.theme === "dark" ? "dark" : "light"
   const isMac = /Mac/.test(navigator.platform)
   const knownShells = new Set(["auto", "zsh", "bash", "fish", "powershell", "cmd", "pwsh", "gitbash"])
   shellSelect.value = knownShells.has(curSettings.shell) ? curSettings.shell : "custom"
@@ -450,6 +459,15 @@ $("ackBtn").addEventListener("click", async () => {
   curSettings = await saveSettings({ acknowledged: true })
   applyAckGate()
   tabs.get(activeSid)?.term?.focus()
+})
+
+// 主题切换：即时生效 UI + 所有已开终端，并持久化（仿字号即时保存模式）
+$("themeSelect").addEventListener("change", async () => {
+  const theme = themeSelect.value === "dark" ? "dark" : "light"
+  applyTheme(theme)
+  const next = theme === "dark" ? DARK_THEME : LIGHT_THEME
+  for (const [, tab] of tabs) tab.term?.setTheme?.(next)
+  curSettings = await saveSettings({ theme })
 })
 
 $("pickBtn").addEventListener("click", () => {

@@ -2,7 +2,57 @@
 // terminal.bundle.js（经典脚本）先加载，暴露 window.Terminal / window.FitAddon / window.WebglAddon /
 // window.SearchAddon / window.WebLinksAddon / window.ClipboardAddon。
 
-export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollback: initialScrollback, onFontSizeChange, onTitleChange }) {
+// xterm 终端主题：亮色 = GitHub Light；暗色 = xterm 默认（VGA 风格，黑底白字）。
+export const LIGHT_THEME = {
+  background: "#ffffff",
+  foreground: "#24292e",
+  cursor: "#24292e",
+  cursorAccent: "#ffffff",
+  selectionBackground: "#0366d6",
+  selectionForeground: "#ffffff",
+  black: "#24292e",
+  red: "#d73a49",
+  green: "#22863a",
+  yellow: "#e36209",
+  blue: "#005cc5",
+  magenta: "#6f42c1",
+  cyan: "#005cc5",
+  white: "#ffffff",
+  brightBlack: "#6a737d",
+  brightRed: "#cb2431",
+  brightGreen: "#28a745",
+  brightYellow: "#dbab09",
+  brightBlue: "#0366d6",
+  brightMagenta: "#8250df",
+  brightCyan: "#005cc5",
+  brightWhite: "#ffffff",
+}
+export const DARK_THEME = {
+  background: "#000000",
+  foreground: "#ffffff",
+  cursor: "#ffffff",
+  cursorAccent: "#000000",
+  selectionBackground: "rgba(255,255,255,0.3)",
+  selectionForeground: "#000000",
+  black: "#000000",
+  red: "#cc0000",
+  green: "#4e9a06",
+  yellow: "#c4a000",
+  blue: "#3465a4",
+  magenta: "#75507b",
+  cyan: "#06989a",
+  white: "#d3d7cf",
+  brightBlack: "#555753",
+  brightRed: "#ef2929",
+  brightGreen: "#8ae234",
+  brightYellow: "#fce94f",
+  brightBlue: "#729fcf",
+  brightMagenta: "#ad7fa8",
+  brightCyan: "#34e2e2",
+  brightWhite: "#eeeeec",
+}
+
+export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollback: initialScrollback, onFontSizeChange, onTitleChange, theme: initialTheme }) {
   let fontSize = Number(initialFontSize) >= 8 && Number(initialFontSize) <= 28 ? Math.round(Number(initialFontSize)) : 12
   const normalizeScrollback = (value) => Math.max(1000, Math.min(50000, Math.round(Number(value) || 5000)))
   const term = new window.Terminal({
@@ -14,6 +64,7 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
     scrollSensitivity: 3, // 滚轮滚动幅度（默认 1 偏慢；3 更跟手、少滚轮圈数）
     fastScrollSensitivity: 8, // 按住 Alt + 滚轮时大幅翻页
     fastScrollModifier: "alt",
+    theme: initialTheme || LIGHT_THEME,
   })
   const fit = new window.FitAddon()
   term.loadAddon(fit)
@@ -748,6 +799,10 @@ export function initTerminal({ hostEl, send, fontSize: initialFontSize, scrollba
     setScrollback(lines) {
       if (_disposed) return
       try { term.options.scrollback = normalizeScrollback(lines) } catch { /* ignore */ }
+    },
+    setTheme(theme) {
+      if (_disposed) return
+      try { term.options.theme = theme } catch { /* ignore */ }
     },
     // 按 tab 开关"codex 标点兼容"（弯引号等转直引号等价物），见 onData 里 punctCompat。
     setPunctCompat(on) { punctCompat = !!on },

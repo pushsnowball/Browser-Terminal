@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -38,6 +38,13 @@
   <section class="view" id="settingsView">
     <div class="settings-body">
       <h2>设置</h2>
+
+      <label>主题</label>
+      <select id="themeSelect">
+        <option value="light">亮色</option>
+        <option value="dark">暗色</option>
+      </select>
+      <p class="muted small">切换整个侧栏与终端的配色（即时生效，自动记住）。</p>
 
       <label>Shell（终端用的命令行）</label>
       <select id="shellSelect">
