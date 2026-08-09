@@ -103,6 +103,7 @@ export function createPtyEnv(baseEnv = process.env) {
     TERM: "xterm-256color",
     COLORTERM: "truecolor",
     TERM_PROGRAM: "Omeety",
+    OMEETY_TERMINAL: "1", // 标记：让终端里跑的 claude/codex/kimi 知道自己处于 Omeety 环境（配合 ~/.claude/CLAUDE.md 的工具选择指引）
     LANG: needsUtf8Locale ? (process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8") : (baseEnv.LANG || locale),
   })
   if (needsUtf8Locale) {
