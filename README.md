@@ -126,20 +126,22 @@ npm run package:release
 ## 它怎么工作（一张图）
 
 ```
-扩展侧栏 [ xterm.js 终端 ]  ←─ native messaging ─→  本地 host（Node，一个进程）
-                                                         ├─ PTY：真实 shell，I/O 桥到终端
-                                                         ├─ Browser Core：目标、权限、事务、指标与审计
-                                                         ├─ 下载核心：任务状态、分块、校验、原子落盘
-                                                         └─ MCP Streamable HTTP @ http://127.0.0.1:49171/mcp
-                                                               ↑ claude/codex/kimi 用各自配置连它
-                                                         浏览器工具 → Browser Adapter/CDP + content.js
-                                                         下载工具 → host 本地核心
+扩展侧栏 [ xterm.js 终端 ]  ←─ native messaging ─→  stdio host（桥接代理）
+                                                          │ TCP 127.0.0.1:49172
+                                                          ▼
+                                              常驻 daemon（Node，登录自启，不依赖浏览器）
+                                                         ├─ MCP Streamable HTTP @ 127.0.0.1:49171  ← claude/codex/kimi/pi
+                                                         ├─ PTY 会话（跨浏览器重启存活）
+                                                         ├─ Browser Core + 下载核心 + 审计
+                                                         └─ 浏览器启动器（浏览器没开时自动拉起 Edge/Chrome）
+                                                         浏览器工具 → 扩展 Browser Adapter/CDP + content.js
 ```
 
-- 首次打开终端面板时，浏览器拉起 host；之后 offscreen 按设置保活 host/PTY（持续保活、空闲 30 分钟或立即结束）。
-- 重新打开侧栏会从 host 获取真实会话清单，恢复全部仍在运行的终端 Tab，并回放有限的近期输出。
-- Browser Core 在 Host 内统一目标、权限和高层工具；扩展侧 Browser Adapter 递归观察跨进程 iframe/worker，不额外启动常驻后端。
-- 同一个本地进程承载终端 I/O、PTY、Browser Core、下载核心与 MCP 服务。
+- **MCP 与浏览器解耦**：常驻 daemon 登录自启，独立承载 MCP。浏览器没开、侧栏没开，MCP 都 `127.0.0.1:49171` 在线；你在任意终端跑 agent，都能连上。
+- **自动拉起浏览器**：daemon 收到浏览器工具调用但扩展未连接（浏览器没开）时，缓存该调用并自动启动 Edge/Chrome；扩展在浏览器启动时自动连接 daemon，缓存调用随即执行。浏览器工具在无可用标签页时也会自动新建工作页。
+- 扩展在浏览器启动时及每 2 分钟定时自动连接 host，不再需要先点图标开侧栏（设置中 `autoConnect` 可关）。
+- PTY 会话保留在 daemon 内，浏览器整个退出再重开也不丢（原来"Edge 全退会话丢"的固有限制消除）；侧栏重开经 `list_sessions` 恢复全部 Tab 并回放近期输出。
+- keepAliveMode（持续保活/30 分钟/立即结束）现在决定 daemon 内 PTY 会话的保留策略，不再影响 MCP 是否在线。
 
 ## ⚠ 前置：必须有一个本地 host
 
@@ -181,11 +183,12 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1
 ## 使用
 
 1. 点扩展图标开侧栏 → 首次有"真·终端=整机权限"的确认门，点「我了解」。
-2. 出现系统 Shell 提示符（Windows 为 PowerShell，macOS 为 zsh）。敲 `claude`（或 `codex` / `kimi`）。
+2. 出现系统 Shell 提示符（Windows 为 PowerShell，macOS 为 zsh）。敲 `claude`（或 `codex` / `kimi` / 其他支持 MCP 的 agent）。
 3. 在 agent 里：
    - `/mcp`（claude）能看到 `omeety_terminal` + 41 个 `omeety_*` 工具已连上。
    - 让它"描述当前网页" → 它会读取你**当前 Chrome/Edge 标签页**的内容。
-4. 设置（⚙）：可切换 Shell、调整每个 Tab 的回滚行数、配置会话保活，并选择浏览器权限模式。
+   - **浏览器没开也能用**：agent 调用浏览器工具时，常驻 daemon 会自动拉起 Edge/Chrome、等扩展连上后执行；无需你先打开浏览器或侧栏。
+4. 设置（⚙）：可切换 Shell、调整每个 Tab 的回滚行数、配置会话保活，并选择浏览器权限模式；`autoConnect` 控制浏览器启动时是否自动连接 MCP（默认开）。
 
 ## 常见使用场景
 

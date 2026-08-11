@@ -19,6 +19,14 @@ for browser_dir in \
   fi
 done
 
+# 常驻 daemon（LaunchAgent）
+launch_agent="${user_home}/Library/LaunchAgents/com.omeety.terminal.daemon.plist"
+if [[ -f "${launch_agent}" ]]; then
+  launchctl unload "${launch_agent}" 2>/dev/null || true
+  rm "${launch_agent}"
+  echo "✓ 已移除 daemon LaunchAgent"
+fi
+
 if [[ -n "${node_bin}" ]]; then
   "${node_bin}" - "${user_home}" <<'NODE'
 const fs = require("node:fs")

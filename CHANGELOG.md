@@ -6,6 +6,25 @@ Omeety Terminal 的重要公开变更记录在此处。
 
 ## [Unreleased]
 
+### Added / 新增
+
+- Auto-boot: the extension now connects the host/MCP on browser startup and via a
+  2-minute alarm, so MCP is ready without opening the side panel.
+- 自动连接：扩展在浏览器启动时及每 2 分钟定时拉起 host/MCP，不再依赖先开侧栏。
+- Tool-level self-healing: browser tools auto-create (or navigate) a working tab
+  when there is no active tab, instead of failing with "没有活动标签页".
+- 工具自愈：无可用标签页时读取/操作工具自动新建（或导航到）工作页，不再报错。
+- Persistent daemon: a login-started daemon hosts MCP (49171) independently of the
+  browser, caches browser tool calls while no browser is attached, and launches
+  Edge/Chrome automatically when a tool needs it — "在终端说话即自动打开浏览器".
+- 常驻 daemon：登录自启的 daemon 独立承载 MCP，浏览器未开时工具调用不丢并自动拉起浏览器。
+
+### Changed / 变更
+
+- keepAliveMode now governs PTY session retention inside the daemon; MCP stays
+  online regardless (previously "host alive" ≈ "browser alive").
+- keepAliveMode 语义改为 daemon 内 PTY 会话保留策略；MCP 与浏览器是否打开解耦。
+
 ### Fixed / 修复
 
 - Switch terminal tabs only after the target renderer and scrollbar metrics have

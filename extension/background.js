@@ -212,6 +212,12 @@ function connectNative() {
     console.warn("[omeety] native disconnect:", err || "(无 lastError，host 可能自行退出)")
     if (panelPorts.size) setTimeout(connectNative, 1500) // 面板还在 → 自动重连（=新 shell）
   })
+  // 上报浏览器身份，供 daemon 的浏览器启动器优先拉起同一个浏览器（见 M3 launcher.js）。
+  try {
+    const ua = navigator.userAgent || ""
+    const browser = /Edg\//i.test(ua) ? "edge" : /OPR\//i.test(ua) ? "opera" : /Chrome\//i.test(ua) ? "chrome" : "chromium"
+    sendNative({ type: "client_info", browser, extVersion: chrome.runtime.getManifest()?.version || "", mcpPort: 49171 })
+  } catch { /* 非关键 */ }
   void loadSettings().then(async (settings) => {
     sendNative({ type: "browser_policy", policy: { mode: settings.browserPermissionMode || "submit" } })
     emitBrowserEvent({ type: "adapter.ready", version: 2, at: Date.now() })
@@ -224,6 +230,25 @@ function connectNative() {
     if (focusedTab?.id) emitBrowserEvent({ type: "window.focused", tabId: focusedTab.id, windowId: focusedTab.windowId, at: Date.now() })
   })
 }
+
+// ---------- 自动连接（M1）：浏览器启动/定时确保 host/MCP 在线，不再依赖先开侧栏 ----------
+// 背景：MCP host 原来只在侧栏 onConnect 时被 connectNative 拉起。浏览器开着但没开侧栏时
+// MCP 不在线，独立终端里的 agent（Pi/claude/codex）连不上。这里在 onStartup + alarms 时
+// 主动 connectNative，让浏览器一启动 MCP 就绪；autoConnect:false 可关闭常驻连接。
+async function ensureNativeConnection() {
+  if (nativePort) return
+  try {
+    const settings = await loadSettings()
+    if (settings.autoConnect === false) return
+    connectNative()
+  } catch { /* storage 读失败不阻塞自动连接 */ }
+}
+chrome.runtime.onStartup.addListener(() => { void ensureNativeConnection() })
+chrome.alarms.create("omeety-ensure-native", { periodInMinutes: 2 })
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm?.name === "omeety-ensure-native") void ensureNativeConnection()
+})
+void ensureNativeConnection() // SW 首次启动即连（nativePort 已有则空操作）
 
 function sendNative(msg) {
   try {
@@ -797,6 +822,59 @@ const TAB_CONTEXT_RESULT_TOOLS = new Set([
   "omeety_go_back", "omeety_execute_js", "omeety_get_console_logs", "omeety_wait_for", "omeety_hover",
 ])
 
+// ---------- 工具自愈（M1）：无活动标签页时自动建标签页，不再报"没有活动标签页" ----------
+// 背景：agent 首次调用读取/操作工具时浏览器可能没有可用标签页（如刚启动、全关了、停在新标签页）。
+// 这里自动创建/导航一个工作页，让工具总能拿到一个可注入 content.js 的 http(s) 标签页。
+const BLANK_URL_RE = /^(about:blank|chrome:\/\/newtab\/?|edge:\/\/newtab\/?|)$/i
+const TAB_REQUIRING_TOOLS = TAB_CONTEXT_RESULT_TOOLS
+
+function toolTargetUrl(args = {}) {
+  if (/^https?:\/\//i.test(String(args?.url || ""))) return String(args.url)
+  if (/^https?:\/\//i.test(String(args?.value || ""))) return String(args.value)
+  return null // 无 url 的读取类工具 → 用 workspaceUrl
+}
+
+async function waitTabComplete(tabId, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    if (!tab) return
+    if (tab.status === "complete" && tab.url && !BLANK_URL_RE.test(tab.url)) return
+    await new Promise((r) => setTimeout(r, 200))
+  }
+}
+
+let pendingTabEnsure = null // 并发保护：多工具同时无 tab 时复用同一次创建
+async function ensureToolTab(name, args = {}) {
+  if (!TAB_REQUIRING_TOOLS.has(name)) return resolveToolTab(args)
+  const tab = await resolveToolTab(args)
+  const explicit = toolTargetUrl(args)
+  const blank = tab && BLANK_URL_RE.test(tab.url || "")
+  if (tab) {
+    // 活动标签页停在新标签页/空白页：有 url 的工具用自带 url 导航，读取类用 workspaceUrl。
+    if (blank) {
+      const url = explicit || (await loadSettings()).workspaceUrl || "https://example.com"
+      try {
+        await chrome.tabs.update(tab.id, { url })
+        await waitTabComplete(tab.id)
+        return chrome.tabs.get(tab.id)
+      } catch { return chrome.tabs.get(tab.id) }
+    }
+    return tab
+  }
+  const url = explicit || (await loadSettings()).workspaceUrl || "https://example.com"
+  try {
+    pendingTabEnsure ??= chrome.tabs.create({ url, active: true }).catch(() => null)
+    const created = await pendingTabEnsure
+    pendingTabEnsure = null
+    if (created?.id) {
+      await waitTabComplete(created.id)
+      return chrome.tabs.get(created.id)
+    }
+  } catch { /* 创建失败回退 null，由调用方处理 */ }
+  return null
+}
+
 async function handleToolCall({ id, name, args }) {
   // 注意：tab 必须声明在 try 外——之前 const 在 try 块内，catch 里引用直接 ReferenceError，
   // 导致任何失败的工具调用连 tool_result 都发不出去，agent 端只能干等 60s 超时。
@@ -806,7 +884,8 @@ async function handleToolCall({ id, name, args }) {
   try {
     // 工具可显式锁定 tabId。Agent 执行长事务时，即使用户切到其他页面，
     // 后续步骤仍作用于原标签页，不再误等待/误点新的活动页。
-    tab = await resolveToolTab(args)
+    // 无可用标签页时 ensureToolTab 自动创建/导航工作页（自愈，见 M1）。
+    tab = await ensureToolTab(name, args)
     const cancelEpoch = browserCancelEpoch()
     let r
     if (name === "omeety_request_user_confirmation") {

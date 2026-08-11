@@ -64,7 +64,7 @@ function makeServer(nmSend, downloadManager, browserCore) {
   return server
 }
 
-export function startMcpHttp({ port, nmSend }) {
+export function startMcpHttp({ port, nmSend, maxRetries = 30 }) {
   const app = express()
   app.use(express.json({ limit: "10mb" }))
 
@@ -163,6 +163,8 @@ export function startMcpHttp({ port, nmSend }) {
 
   // SW 回收窗口期：旧 host 可能还没退出（看门狗会在 25s 内让它退），此时绑端口会 EADDRINUSE。
   // 不能 exit（会连 PTY 一起杀，终端就废了）→ 过 2s 重试，直到旧 host 退掉抢到端口。PTY 始终活着。
+  // stdio host 默认 30 次（~60s）后放弃；常驻 daemon 传 maxRetries: Infinity，无限重试直到拿到端口
+  //（浏览器长期开着时旧 host 可能一直占着端口，daemon 必须一直等，这是"浏览器没开也能自动工作"的前提）。
   function listenWithRetry(attempt = 0) {
     const server = app.listen(port, "127.0.0.1", () => {
       log("mcp listening", port, attempt > 0 ? "(retry#" + attempt + ")" : "")
@@ -177,7 +179,7 @@ export function startMcpHttp({ port, nmSend }) {
     server.on("error", (e) => {
       log("mcp listen ERROR", e?.code, "attempt=" + attempt)
       console.error(`[mcp] listen error: ${e.code} — ${e.message}`)
-      if (e?.code === "EADDRINUSE" && attempt < 30) {
+      if (e?.code === "EADDRINUSE" && attempt < maxRetries) {
         setTimeout(() => listenWithRetry(attempt + 1), 2000)
       }
     })

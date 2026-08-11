@@ -81,6 +81,36 @@ foreach ($k in $hosts) {
   Write-Ok $k
 }
 
+# ---------- 2.5 常驻 daemon（MCP 不依赖浏览器，浏览器没开也能连）----------
+# daemon 由 run-daemon.vbs 隐藏启动（wscript），登录自启（HKCU Run）。
+Write-Step "生成 run-daemon.vbs（隐藏启动常驻 daemon）"
+$RunDaemon = Join-Path $HostDir "run-daemon.vbs"
+$DaemonEntry = Join-Path $HostDir "src\daemon-entry.cjs"
+# VBScript 字符串内引号转义是 ""（两个引号=一个字面引号）。整行：
+#   s.Run """<node>"" ""<entry>""", 0, False
+# 中间分隔是 ""<空格>""，不能写成 """（三个引号会让字符串提前闭合 → 800A0401 语句未结束）。
+$vbsLine = 's.Run """' + $node + '"" ""' + $DaemonEntry + '""", 0, False'
+$vbsLines = @(
+  'Set s = CreateObject("WScript.Shell")',
+  $vbsLine
+)
+[System.IO.File]::WriteAllLines($RunDaemon, $vbsLines, $utf8NoBom)
+Write-Ok $RunDaemon
+
+Write-Step "注册 daemon 登录自启（HKCU Run）"
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+New-Item -Path $runKey -Force | Out-Null
+Set-ItemProperty -Path $runKey -Name "OmeetyDaemon" -Value $RunDaemon
+Write-Ok "OmeetyDaemon -> $RunDaemon"
+
+Write-Step "启动 daemon（MCP 127.0.0.1:$McpPort 常驻）"
+try {
+  Start-Process -FilePath "wscript.exe" -ArgumentList "`"$RunDaemon`"" -WindowStyle Hidden
+  Write-Ok "daemon 已启动"
+} catch {
+  Write-Host "  ! daemon 启动失败：$_（重开浏览器时扩展会自动拉起）" -ForegroundColor Yellow
+}
+
 # ---------- 3. 写各 agent 的 MCP 配置（交给 node，PS 5.1 的 JSON 解析对大 .claude.json 不稳）----------
 Write-Step "配置 Claude / Codex / Kimi 的 MCP（Streamable HTTP $McpUrl）"
 $cfg = & $node (Join-Path $PSScriptRoot "configure-agents.cjs") $McpUrl

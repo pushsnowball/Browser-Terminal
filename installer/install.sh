@@ -91,6 +91,39 @@ fi
 step "配置 Claude / Codex / Kimi 的 MCP"
 "${node_bin}" "${script_dir}/configure-agents.cjs" "${mcp_url}"
 
+step "注册常驻 daemon（LaunchAgent，MCP 不依赖浏览器）"
+daemon_entry="${host_dir}/src/daemon-entry.cjs"
+launch_agent="${user_home}/Library/LaunchAgents/com.omeety.terminal.daemon.plist"
+mkdir -p "${user_home}/Library/LaunchAgents"
+cat > "${launch_agent}" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.omeety.terminal.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${node_bin}</string>
+    <string>${daemon_entry}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>/tmp/omeety-daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/omeety-daemon.log</string>
+</dict>
+</plist>
+PLIST
+launchctl unload "${launch_agent}" 2>/dev/null || true
+launchctl load "${launch_agent}"
+ok "${launch_agent}"
+
 print ""
 print -P "%F{green}安装完成。%f"
 print "下一步："

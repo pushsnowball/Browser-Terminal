@@ -59,6 +59,7 @@ export class BrowserCore {
       },
       tools: [...this.byTool.entries()].map(([name, item]) => ({ name, ...item })).sort((a, b) => b.calls - a.calls),
       tabs,
+      ...(this.bridgeStatus ? { bridge: this.bridgeStatus() } : {}),
       ...(includeEvents ? { events: this.targets.recentEvents() } : {}),
       ...(includeAudit ? { audit: this.audit.list() } : {}),
     }

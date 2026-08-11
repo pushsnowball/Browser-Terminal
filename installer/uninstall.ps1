@@ -35,4 +35,16 @@ foreach ($label in @(".codex", ".kimi-code")) {
   }
 }
 
+# 常驻 daemon：移除登录自启 + 结束进程（只杀 daemon-entry，不碰其他 node）
+Write-Host "» 移除常驻 daemon" -ForegroundColor Cyan
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if (Get-ItemProperty -Path $runKey -Name "OmeetyDaemon" -ErrorAction SilentlyContinue) {
+  Remove-ItemProperty -Path $runKey -Name "OmeetyDaemon" -ErrorAction SilentlyContinue
+  Write-Host "  ✓ 移除 daemon 自启 OmeetyDaemon" -ForegroundColor Green
+}
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -like '*daemon-entry.cjs*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Write-Host "  ✓ daemon 进程已结束" -ForegroundColor Green
+
 Write-Host "完成。扩展文件夹与备份文件保留。" -ForegroundColor Green

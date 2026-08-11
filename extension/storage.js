@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
   keepAliveMode: "always", // always | 30m | close，侧栏关闭后的 PTY 保活策略
   theme: "light", // light | dark，UI 与终端配色
   browserPermissionMode: "submit", // read | act | submit
+  autoConnect: true, // true=浏览器一启动就自动拉起 host/MCP（无需先开侧栏）；false=仅侧栏打开时连接
+  workspaceUrl: "https://example.com", // 工具无可用标签页时自动新建的默认工作页
   acknowledged: false, // 安全确认（真终端=整机权限）
 }
 
